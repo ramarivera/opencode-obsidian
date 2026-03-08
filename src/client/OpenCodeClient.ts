@@ -1,3 +1,6 @@
+import { request as httpRequest } from "http";
+import { request as httpsRequest } from "https";
+
 type OpenCodePart = {
   id: string;
   messageID: string;
@@ -77,6 +80,14 @@ export class OpenCodeClient {
     });
     const session = this.unwrap(result);
     return session?.id ?? null;
+  }
+
+  async sessionExists(sessionId: string): Promise<boolean> {
+    const result = await this.request<OpenCodeSession>(
+      "GET",
+      `/session/${sessionId}`
+    );
+    return this.unwrap(result) !== null;
   }
 
   async updateContext(params: {
@@ -163,13 +174,52 @@ export class OpenCodeClient {
   private async request<T>(method: string, path: string, body?: unknown): Promise<OpenCodeResponse<T>> {
     try {
       const url = `${this.apiBaseUrl}${path}`;
-      const response = await fetch(url, {
-        method,
-        headers: {
-          "Content-Type": "application/json",
-          "x-opencode-directory": this.projectDirectory,
-        },
-        body: body ? JSON.stringify(body) : undefined,
+      const response = await new Promise<{ ok: boolean; status: number; json: unknown | null }>((resolve, reject) => {
+        const requestUrl = new URL(url);
+        const requestImpl = requestUrl.protocol === "https:" ? httpsRequest : httpRequest;
+        const request = requestImpl(
+          requestUrl,
+          {
+            method,
+            headers: {
+              "Content-Type": "application/json",
+              "x-opencode-directory": this.projectDirectory,
+            },
+          },
+          (incomingResponse) => {
+            const chunks: Buffer[] = [];
+            incomingResponse.on("data", (chunk) => {
+              chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+            });
+            incomingResponse.on("end", () => {
+              const text = Buffer.concat(chunks).toString("utf8");
+              let json: unknown | null = null;
+              try {
+                json = text ? JSON.parse(text) : null;
+              } catch {
+                json = null;
+              }
+
+              const status = incomingResponse.statusCode ?? 0;
+              resolve({
+                ok: status >= 200 && status < 300,
+                status,
+                json,
+              });
+            });
+          }
+        );
+
+        request.on("error", reject);
+        request.setTimeout(5000, () => {
+          request.destroy(new Error(`Request timed out for ${path}`));
+        });
+
+        if (body) {
+          request.write(JSON.stringify(body));
+        }
+
+        request.end();
       });
 
       if (!response.ok) {
@@ -180,10 +230,7 @@ export class OpenCodeClient {
         return null;
       }
 
-      const json = await response
-        .json()
-        .catch(() => null);
-      return json as OpenCodeResponse<T>;
+      return response.json as OpenCodeResponse<T>;
     } catch (error) {
       console.error("[OpenCode] API request error", error);
       return null;

@@ -172,14 +172,6 @@ export class OpenCodeView extends ItemView {
       console.error("Failed to load OpenCode iframe");
     });
 
-    this.iframeEl.addEventListener("focus", () => {
-      this.plugin.refreshContextForView(this);
-    });
-
-    this.iframeEl.addEventListener("pointerdown", () => {
-      this.plugin.refreshContextForView(this);
-    });
-
     void this.plugin.ensureSessionUrl(this);
   }
 

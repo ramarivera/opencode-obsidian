@@ -1,5 +1,10 @@
 import { Plugin, WorkspaceLeaf, Notice, EventRef, MarkdownView } from "obsidian";
-import { OpenCodeSettings, DEFAULT_SETTINGS, OPENCODE_VIEW_TYPE } from "./types";
+import {
+  OpenCodeSettings,
+  DEFAULT_SETTINGS,
+  OPENCODE_VIEW_TYPE,
+  normalizeOpenCodeSettings,
+} from "./types";
 import { OpenCodeView } from "./ui/OpenCodeView";
 import { ViewManager } from "./ui/ViewManager";
 import { OpenCodeSettingTab } from "./settings/SettingsTab";
@@ -33,6 +38,9 @@ export default class OpenCodePlugin extends Plugin {
 
     this.processManager = new ServerManager(this.settings, projectDirectory);
     this.processManager.on("stateChange", (state: ServerState) => {
+      if (state === "stopped" || state === "error") {
+        this.clearSessionState();
+      }
       this.notifyStateChange(state);
     });
 
@@ -154,7 +162,8 @@ export default class OpenCodePlugin extends Plugin {
   }
 
   async loadSettings(): Promise<void> {
-    this.settings = Object.assign({}, DEFAULT_SETTINGS, await this.loadData());
+    const storedSettings = await this.loadData();
+    this.settings = normalizeOpenCodeSettings(storedSettings);
   }
 
   /**
@@ -192,6 +201,10 @@ export default class OpenCodePlugin extends Plugin {
   }
 
   async startServer(): Promise<boolean> {
+    if (this.getServerState() !== "running") {
+      this.clearSessionState();
+    }
+
     const success = await this.processManager.start();
     if (success) {
       new Notice("OpenCode server started");
@@ -208,6 +221,7 @@ export default class OpenCodePlugin extends Plugin {
 
   async stopServer(): Promise<void> {
     await this.processManager.stop();
+    this.clearSessionState();
     new Notice("OpenCode server stopped");
   }
 
@@ -262,6 +276,11 @@ export default class OpenCodePlugin extends Plugin {
     }
 
     this.lastBaseUrl = nextUiBaseUrl;
+  }
+
+  private clearSessionState(): void {
+    this.cachedIframeUrl = null;
+    this.openCodeClient?.resetTracking();
   }
 
   refreshContextForView(view: OpenCodeView): void {

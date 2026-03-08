@@ -1,6 +1,14 @@
 import { describe, test, expect, beforeAll, afterEach } from "bun:test";
 import { ServerManager, ServerState } from "../src/server/ServerManager";
-import { OpenCodeSettings } from "../src/types";
+import {
+  OpenCodeSettings,
+  getCustomCommandForPlatform,
+  normalizeOpenCodeSettings,
+} from "../src/types";
+import {
+  buildPosixCustomCommandLaunch,
+  normalizePosixCustomCommandEnv,
+} from "../src/server/CustomCommandLauncher";
 
 // Test configuration
 const TEST_PORT_BASE = 15000;
@@ -25,7 +33,9 @@ function createTestSettings(port: number): OpenCodeSettings {
     injectWorkspaceContext: true,
     maxNotesInContext: 20,
     maxSelectionLength: 2000,
-    customCommand: "",
+    customCommandMac: "",
+    customCommandLinux: "",
+    customCommandWindows: "",
     useCustomCommand: false,
   };
 }
@@ -89,7 +99,11 @@ describe("ServerManager", () => {
 
       const url = currentManager.getUrl();
       const expectedBase = `http://127.0.0.1:${port}`;
-      const expectedPath = Buffer.from(PROJECT_DIR).toString('base64');
+      const expectedPath = Buffer.from(PROJECT_DIR)
+        .toString("base64")
+        .replace(/\+/g, "-")
+        .replace(/\//g, "_")
+        .replace(/=/g, "");
 
       expect(url).toBe(`${expectedBase}/${expectedPath}`);
     });
@@ -182,7 +196,7 @@ describe("ServerManager", () => {
       expect(stateHistory).toEqual([]);
     });
 
-     test("health check endpoint is accessible when running", async () => {
+     test("health check endpoint is accessible on the API base URL when running", async () => {
        const port = getNextPort();
        const settings = createTestSettings(port);
 
@@ -191,7 +205,7 @@ describe("ServerManager", () => {
       await currentManager.start();
 
       // Verify we can hit the health endpoint
-      const url = currentManager.getUrl();
+      const url = currentManager.getApiBaseUrl();
       const healthUrl = `${url}/global/health`;
 
       const response = await fetch(healthUrl, {
@@ -246,7 +260,7 @@ describe("ServerManager", () => {
 
       await currentManager.start();
 
-      const url = currentManager.getUrl();
+      const url = currentManager.getApiBaseUrl();
       
       await currentManager.stop();
 
@@ -284,6 +298,20 @@ describe("ServerManager", () => {
       await currentManager.stop();
       expect(currentManager.getState()).toBe("stopped");
     });
+
+    test("returns a clear error when no custom command exists for the current platform", async () => {
+      const port = getNextPort();
+      const settings = createTestSettings(port);
+      settings.useCustomCommand = true;
+
+      currentManager = new ServerManager(settings, PROJECT_DIR);
+
+      const success = await currentManager.start();
+
+      expect(success).toBe(false);
+      expect(currentManager.getState()).toBe("error");
+      expect(currentManager.getLastError()).toContain("No custom command configured");
+    });
   });
 
   describe("Unicode path support", () => {
@@ -293,9 +321,14 @@ describe("ServerManager", () => {
       const manager = new ServerManager(settings, chinesePath);
 
       const url = manager.getUrl();
+      const encodedPath = Buffer.from(chinesePath)
+        .toString("base64")
+        .replace(/\+/g, "-")
+        .replace(/\//g, "_")
+        .replace(/=/g, "");
 
       expect(url).toContain("http://127.0.0.1:");
-      expect(url).toContain(Buffer.from(chinesePath).toString('base64'));
+      expect(url).toContain(encodedPath);
     });
 
     test("getUrl handles Japanese characters in project directory", () => {
@@ -304,8 +337,13 @@ describe("ServerManager", () => {
       const manager = new ServerManager(settings, japanesePath);
 
       const url = manager.getUrl();
+      const encodedPath = Buffer.from(japanesePath)
+        .toString("base64")
+        .replace(/\+/g, "-")
+        .replace(/\//g, "_")
+        .replace(/=/g, "");
 
-      expect(url).toContain(Buffer.from(japanesePath).toString('base64'));
+      expect(url).toContain(encodedPath);
     });
 
     test("getUrl handles emoji in project directory", () => {
@@ -314,8 +352,116 @@ describe("ServerManager", () => {
       const manager = new ServerManager(settings, emojiPath);
 
       const url = manager.getUrl();
+      const encodedPath = Buffer.from(emojiPath)
+        .toString("base64")
+        .replace(/\+/g, "-")
+        .replace(/\//g, "_")
+        .replace(/=/g, "");
 
-      expect(url).toContain(Buffer.from(emojiPath).toString('base64'));
+      expect(url).toContain(encodedPath);
+    });
+  });
+
+  describe("settings normalization", () => {
+    test("migrates legacy customCommand into all platform-specific commands", () => {
+      const settings = normalizeOpenCodeSettings({
+        customCommand: "opencode serve --port 14096",
+        useCustomCommand: true,
+      });
+
+      expect(settings.customCommandMac).toBe("opencode serve --port 14096");
+      expect(settings.customCommandLinux).toBe("opencode serve --port 14096");
+      expect(settings.customCommandWindows).toBe("opencode serve --port 14096");
+    });
+
+    test("preserves platform-specific commands when they already exist", () => {
+      const settings = normalizeOpenCodeSettings({
+        customCommand: "legacy command",
+        customCommandMac: "mac command",
+        customCommandLinux: "linux command",
+        customCommandWindows: "windows command",
+      });
+
+      expect(settings.customCommandMac).toBe("mac command");
+      expect(settings.customCommandLinux).toBe("linux command");
+      expect(settings.customCommandWindows).toBe("windows command");
+    });
+  });
+
+  describe("platform-specific command lookup", () => {
+    test("returns the command configured for each supported platform", () => {
+      const settings = createTestSettings(getNextPort());
+      settings.customCommandMac = "mac command";
+      settings.customCommandLinux = "linux command";
+      settings.customCommandWindows = "windows command";
+
+      expect(getCustomCommandForPlatform(settings, "macos")).toBe("mac command");
+      expect(getCustomCommandForPlatform(settings, "linux")).toBe("linux command");
+      expect(getCustomCommandForPlatform(settings, "windows")).toBe("windows command");
+    });
+  });
+
+  describe("POSIX custom command launch", () => {
+    test("uses sh-compatible login shell flags for bash-like shells", () => {
+      const launch = buildPosixCustomCommandLaunch("opencode serve", {}, {
+        shellPath: "/bin/bash",
+        hostBridgeCommand: null,
+      });
+
+      expect(launch.command).toBe("/bin/bash");
+      expect(launch.args).toEqual(["-lc", "opencode serve"]);
+    });
+
+    test("uses login command flags for nushell", () => {
+      const launch = buildPosixCustomCommandLaunch("mise exec -- opencode serve", {}, {
+        shellPath: "/home/user/.local/bin/nu",
+        hostBridgeCommand: null,
+      });
+
+      expect(launch.command).toBe("/home/user/.local/bin/nu");
+      expect(launch.args).toEqual(["-l", "-c", "mise exec -- opencode serve"]);
+    });
+
+    test("wraps the shell with flatpak-spawn when host execution is available", () => {
+      const launch = buildPosixCustomCommandLaunch("mise exec -- opencode serve", {}, {
+        shellPath: "/home/linuxbrew/.linuxbrew/bin/nu",
+        hostBridgeCommand: "flatpak-spawn",
+      });
+
+      expect(launch.command).toBe("flatpak-spawn");
+      expect(launch.args).toEqual([
+        "--host",
+        "/home/linuxbrew/.linuxbrew/bin/nu",
+        "-l",
+        "-c",
+        "mise exec -- opencode serve",
+      ]);
+    });
+
+    test("normalizes Flatpak XDG directories back to host defaults", () => {
+      const normalizedEnv = normalizePosixCustomCommandEnv({
+        HOME: "/home/tester",
+        FLATPAK_ID: "md.obsidian.Obsidian",
+        XDG_CONFIG_HOME: "/home/tester/.var/app/md.obsidian.Obsidian/config",
+        XDG_DATA_HOME: "/home/tester/.var/app/md.obsidian.Obsidian/data",
+        XDG_CACHE_HOME: "/home/tester/.var/app/md.obsidian.Obsidian/cache",
+        XDG_STATE_HOME: "/home/tester/.var/app/md.obsidian.Obsidian/.local/state",
+      });
+
+      expect(normalizedEnv.XDG_CONFIG_HOME).toBe("/home/tester/.config");
+      expect(normalizedEnv.XDG_DATA_HOME).toBe("/home/tester/.local/share");
+      expect(normalizedEnv.XDG_CACHE_HOME).toBe("/home/tester/.cache");
+      expect(normalizedEnv.XDG_STATE_HOME).toBe("/home/tester/.local/state");
+    });
+
+    test("leaves non-Flatpak XDG directories unchanged", () => {
+      const normalizedEnv = normalizePosixCustomCommandEnv({
+        HOME: "/home/tester",
+        XDG_CONFIG_HOME: "/tmp/custom-config",
+      });
+
+      expect(normalizedEnv.XDG_CONFIG_HOME).toBe("/tmp/custom-config");
+      expect(normalizedEnv.XDG_DATA_HOME).toBeUndefined();
     });
   });
 });

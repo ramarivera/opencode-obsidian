@@ -99,9 +99,21 @@ export class ViewManager {
 
     const cachedUrl = this.getCachedIframeUrl();
     const existingUrl = cachedUrl ?? view.getIframeUrl();
-    if (existingUrl && this.client.resolveSessionId(existingUrl)) {
-      this.setCachedIframeUrl(existingUrl);
-      return;
+    const existingSessionId = existingUrl
+      ? this.client.resolveSessionId(existingUrl)
+      : null;
+    if (existingSessionId) {
+      const sessionExists = await this.client.sessionExists(existingSessionId);
+      if (!sessionExists) {
+        this.setCachedIframeUrl(null);
+      } else {
+        const sessionUrl = this.client.getSessionUrl(existingSessionId);
+        this.setCachedIframeUrl(sessionUrl);
+        if (existingUrl !== sessionUrl) {
+          view.setIframeUrl(sessionUrl);
+        }
+        return;
+      }
     }
 
     const sessionId = await this.client.createSession();

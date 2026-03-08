@@ -57,7 +57,14 @@ export class ContextManager {
     const activeLeafRef = this.app.workspace.on("active-leaf-change", (leaf) => {
       if (leaf?.view instanceof MarkdownView) {
         this.workspaceContext.trackViewSelection(leaf.view);
+        this.scheduleRefresh(0);
+        return;
       }
+
+      if (leaf?.view.getViewType() === OPENCODE_VIEW_TYPE) {
+        return;
+      }
+
       this.scheduleRefresh(0);
     });
     const fileOpenRef = this.app.workspace.on("file-open", () => {
@@ -111,6 +118,10 @@ export class ContextManager {
   }
 
   private scheduleRefresh(delayMs: number = 300): void {
+    if (this.isOpenCodeViewActive()) {
+      return;
+    }
+
     const leaf = this.getLeafForRefresh();
     if (!leaf) {
       return;
@@ -151,14 +162,22 @@ export class ContextManager {
   }
 
   async handleServerRunning(): Promise<void> {
-    const activeLeaf = this.app.workspace.activeLeaf;
-    if (activeLeaf?.view.getViewType() === OPENCODE_VIEW_TYPE) {
-      await this.refreshContext(activeLeaf);
+    if (this.isOpenCodeViewActive()) {
+      return;
+    }
+
+    const leaf = this.getLeafForRefresh();
+    if (leaf) {
+      await this.refreshContext(leaf);
     }
   }
 
   async refreshContextForView(view: OpenCodeView): Promise<void> {
     if (!this.settings.injectWorkspaceContext) {
+      return;
+    }
+
+    if (this.app.workspace.activeLeaf?.view === view) {
       return;
     }
 
@@ -201,6 +220,10 @@ export class ContextManager {
       sessionId,
       contextText,
     });
+  }
+
+  private isOpenCodeViewActive(): boolean {
+    return this.app.workspace.activeLeaf?.view.getViewType() === OPENCODE_VIEW_TYPE;
   }
 
   destroy(): void {

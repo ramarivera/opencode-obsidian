@@ -1,7 +1,13 @@
 import { App, Plugin, PluginSettingTab, Setting, Notice } from "obsidian";
 import { existsSync, statSync } from "fs";
 import { homedir } from "os";
-import { OpenCodeSettings, ViewLocation } from "../types";
+import {
+  OpenCodeSettings,
+  ViewLocation,
+  CustomCommandPlatform,
+  detectCurrentCustomCommandPlatform,
+  getCustomCommandPlatformLabel,
+} from "../types";
 import { ServerManager } from "../server/ServerManager";
 import { ExecutableResolver } from "../server/ExecutableResolver";
 
@@ -65,7 +71,7 @@ export class OpenCodeSettingTab extends PluginSettingTab {
 
     const customCmdSetting = new Setting(containerEl)
       .setName("Use custom command")
-      .setDesc("Enable to use a custom shell command instead of the executable path")
+      .setDesc("Enable to use OS-specific custom shell commands instead of the executable path")
       .addToggle((toggle) =>
         toggle
           .setValue(this.settings.useCustomCommand)
@@ -89,21 +95,16 @@ export class OpenCodeSettingTab extends PluginSettingTab {
     });
 
     if (this.settings.useCustomCommand) {
-      new Setting(containerEl)
-        .setName("Custom command")
-        .setDesc("Custom shell command to start OpenCode.")
-        .addTextArea((text) => {
-          text
-            .setPlaceholder("opencode serve --port 14096 --hostname 127.0.0.1 --cors app://obsidian.md")
-            .setValue(this.settings.customCommand)
-            .onChange(async (value) => {
-              this.settings.customCommand = value;
-              await this.onSettingsChange();
-            });
-          text.inputEl.rows = 3;
-          text.inputEl.style.width = "100%";
-          return text;
-        });
+      const currentPlatform = detectCurrentCustomCommandPlatform();
+      containerEl.createEl("h4", { text: "Platform-specific custom commands" });
+      const detectedOsEl = containerEl.createEl("p", {
+        text: `Detected OS: ${getCustomCommandPlatformLabel(currentPlatform)}. OpenCode will automatically use that platform's custom command.`
+      });
+      detectedOsEl.addClass("setting-item-description");
+
+      this.addCustomCommandSetting(containerEl, "macos", currentPlatform === "macos");
+      this.addCustomCommandSetting(containerEl, "linux", currentPlatform === "linux");
+      this.addCustomCommandSetting(containerEl, "windows", currentPlatform === "windows");
     } else {
       const pathSetting = new Setting(containerEl)
         .setName("OpenCode executable path")
@@ -272,6 +273,68 @@ export class OpenCodeSettingTab extends PluginSettingTab {
 
     this.serverManager.updateProjectDirectory(expanded);
     await this.onSettingsChange();
+  }
+
+  private addCustomCommandSetting(
+    containerEl: HTMLElement,
+    platform: CustomCommandPlatform,
+    isActivePlatform: boolean
+  ): void {
+    const description = isActivePlatform
+      ? "This command will be used on this device."
+      : "Used automatically when Obsidian runs on this OS.";
+
+    new Setting(containerEl)
+      .setName(`Custom command (${getCustomCommandPlatformLabel(platform)})`)
+      .setDesc(description)
+      .addTextArea((text) => {
+        text
+          .setPlaceholder(this.getCustomCommandPlaceholder(platform))
+          .setValue(this.getCustomCommandValue(platform))
+          .onChange(async (value) => {
+            this.setCustomCommandValue(platform, value);
+            await this.onSettingsChange();
+          });
+        text.inputEl.rows = 3;
+        text.inputEl.style.width = "100%";
+        return text;
+      });
+  }
+
+  private getCustomCommandValue(platform: CustomCommandPlatform): string {
+    switch (platform) {
+      case "macos":
+        return this.settings.customCommandMac;
+      case "linux":
+        return this.settings.customCommandLinux;
+      case "windows":
+        return this.settings.customCommandWindows;
+    }
+  }
+
+  private setCustomCommandValue(
+    platform: CustomCommandPlatform,
+    value: string
+  ): void {
+    switch (platform) {
+      case "macos":
+        this.settings.customCommandMac = value;
+        return;
+      case "linux":
+        this.settings.customCommandLinux = value;
+        return;
+      case "windows":
+        this.settings.customCommandWindows = value;
+        return;
+    }
+  }
+
+  private getCustomCommandPlaceholder(platform: CustomCommandPlatform): string {
+    if (platform === "windows") {
+      return "opencode.cmd serve --port 14096 --hostname 127.0.0.1 --cors app://obsidian.md";
+    }
+
+    return "opencode serve --port 14096 --hostname 127.0.0.1 --cors app://obsidian.md";
   }
 
   private renderServerStatus(container: HTMLElement): void {
